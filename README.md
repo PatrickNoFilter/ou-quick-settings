@@ -1,6 +1,6 @@
 # OU Quick Settings
 
-**Version:** 0.1.0
+**Version:** 0.1.1
 
 Android-style quick settings panel that lives in the XFCE system tray on OU OS.
 
@@ -45,7 +45,8 @@ the `xfce4-panel` xfconf channel and is applied automatically without a restart.
 
 In the OU OS live ISOs the application is installed at
 `/opt/ou-control-panel/` and the launcher in this directory points to
-`/opt/ou-control-panel/launch.sh`.
+`/opt/ou-control-panel/launch.sh`. Debian packages install to
+`/usr/share/ou-quick-settings/` instead; both use the same source files.
 
 ## Run
 
@@ -53,7 +54,20 @@ In the OU OS live ISOs the application is installed at
 ./launch.sh
 ```
 
-It is also installed to `~/.config/autostart/`, so it starts on login.
+The Debian package installs its autostart entry to
+`/etc/xdg/autostart/ou-quick-settings.desktop`. OU OS images instead seed
+`~/.config/autostart/` from `/etc/skel`; only one of those should be present
+in a given image, otherwise two tray instances start on login.
+
+## Image build
+
+```sh
+PKGDIR=/opt/ou-control-panel sh packaging/build_deb.sh 0.1.1
+```
+
+This generates a launcher whose `Exec=` line matches the chosen `PKGDIR`.
+Run `sh packaging/check.sh` to verify source, version seeds and the built
+launcher.
 
 ## Requirements
 

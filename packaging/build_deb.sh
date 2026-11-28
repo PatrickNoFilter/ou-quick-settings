@@ -1,11 +1,17 @@
 #!/bin/sh
 # Build an architecture-independent Debian package for OU Quick Settings.
 set -eu
-VERSION="${1:-0.1.0}"
+VERSION="${1:-0.1.1}"
+# Image builders install the payload under /opt/ou-control-panel; ordinary
+# Debian packages use /usr/share/ou-quick-settings. Override with PKGDIR.
+PKGDIR="${PKGDIR:-/usr/share/ou-quick-settings}"
+case "$PKGDIR" in
+    /*) ;;
+    *) echo "PKGDIR must be an absolute path" >&2; exit 1 ;;
+esac
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-OUT="$ROOT/dist"
-STAGE="$ROOT/build/ou-quick-settings_${VERSION}_all"
-PKGDIR=/usr/share/ou-quick-settings
+OUT="${OUT:-$ROOT/dist}"
+STAGE="${STAGE:-$ROOT/build/ou-quick-settings_${VERSION}_all}"
 
 rm -rf "$STAGE"
 mkdir -p "$STAGE/DEBIAN" "$STAGE$PKGDIR" \
