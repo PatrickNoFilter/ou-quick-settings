@@ -16,6 +16,7 @@ from gi.repository import Gtk, Gdk, GLib, Pango
 
 APP_TITLE = "OU Quick Settings"
 REFRESH_SECONDS = 3
+STARTUP_VOLUME = 30
 
 
 def sh(command, timeout=4):
@@ -186,6 +187,18 @@ def set_sink_volume(name, value):
 def set_sink_mute(name, muted):
     sh("pactl set-sink-mute %s %s" % (
         shlex.quote(name), "1" if muted else "0"))
+
+
+def set_all_sinks_volume(value):
+    """Apply the same default volume to every sink (hardware and virtual)."""
+    level = max(0, min(100, int(value)))
+    names = []
+    for line in sh("pactl list short sinks").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2:
+            names.append(parts[1])
+    for name in names:
+        sh("pactl set-sink-volume %s %d%%" % (shlex.quote(name), level))
 
 
 def sink_input_counts():
@@ -1094,6 +1107,7 @@ class ControlPanel:
 
         self._syncing_volume = False
         self._master_dragging = False
+        set_all_sinks_volume(STARTUP_VOLUME)
         self._apply_theme()
         self.refresh()
         GLib.timeout_add_seconds(REFRESH_SECONDS, self._periodic)

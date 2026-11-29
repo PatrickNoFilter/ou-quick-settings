@@ -8,6 +8,7 @@ python3 -m py_compile control_panel.py
 python3 tests/test_sink_parsing.py
 python3 tests/test_card_parsing.py
 python3 tests/test_default_sink_fallback.py
+python3 tests/test_startup_volume.py
 
 version=$(sed -n 's/^\*\*Version:\*\* //p' README.md | head -1)
 [ -n "$version" ] || { echo "README version missing" >&2; exit 1; }

@@ -2,6 +2,9 @@
 
 ## 0.1.2 (2026-11-29)
 
+- At startup every detected sink (hardware and virtual) is set to 30% volume;
+  mute states are preserved.
+
 - New "Output devices" section in the panel: every sink detected on the user's
   hardware (built-in, headphones, USB, HDMI/DisplayPort, Bluetooth) is listed
   with a hardware-type icon, device name, default badge, playing-stream count,

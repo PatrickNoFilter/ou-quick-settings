@@ -66,6 +66,12 @@ Click it again to close; `Esc` closes the calendar first, then the panel.
 
 State refreshes every 3 seconds and immediately after each action.
 
+## Startup volume
+
+At startup every sink the sound server exposes — hardware (built-in, USB,
+HDMI, Bluetooth) and virtual (null, loopback) — is set to **30%**. Mute states
+are left untouched; you can change any device afterwards with its slider.
+
 ## Auto-detection
 
 The panel discovers everything at runtime: sinks (built-in, USB, HDMI,
