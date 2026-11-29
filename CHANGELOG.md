@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.0 (2026-11-29)
+
+- New "Output devices" section in the panel: every sink detected on the user's
+  hardware (built-in, headphones, USB, HDMI/DisplayPort, Bluetooth) is listed
+  with a hardware-type icon, device name, default badge, playing-stream count,
+  per-device mute button and independent volume slider.
+- Each row has a **Use** button that makes that sink the default and moves
+  active streams to it; the list is rebuilt on hotplug, grows to show every
+  detected device and scrolls only when the screen is too short.
+- The main slider and tray tooltip now follow the active output device, with
+  drag-safe refresh so periodic updates do not fight the user.
+- Sound right-click menu now offers per-device default/mute/volume submenus.
+- New **Sound card profiles** section: pick Analog Stereo, Digital (IEC958),
+  HDMI or Bluetooth A2DP/HFP per card, so outputs that do not exist under the
+  current profile (e.g. analog when the card is in S/PDIF mode) can be enabled.
+- Selecting an analog output whose card profile is marked unavailable now
+  falls back to a direct `module-alsa-sink` on the same hardware, because
+  PulseAudio refuses to default to a sink from an unavailable profile.
+- When a direct analog sink is created, ALSA `Master` is raised to 100% so
+  boards with an attenuated master control do not stay quiet.
+- Docs updated for the hardware-driven output selection.
+
 ## 0.1.1 (2026-11-28)
 
 - Image builds: `PKGDIR` can be set to `/opt/ou-control-panel` so the generated

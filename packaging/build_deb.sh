@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build an architecture-independent Debian package for OU Quick Settings.
 set -eu
-VERSION="${1:-0.1.1}"
+VERSION="${1:-0.2.0}"
 # Image builders install the payload under /opt/ou-control-panel; ordinary
 # Debian packages use /usr/share/ou-quick-settings. Override with PKGDIR.
 PKGDIR="${PKGDIR:-/usr/share/ou-quick-settings}"

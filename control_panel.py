@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 import threading
+import time
 from datetime import datetime
 
 gi.require_version("Gtk", "3.0")
@@ -113,13 +114,18 @@ def bt_powered():
     return bool(match and match.group(1).lower() == "yes")
 
 
+def bt_adapter_present():
+    out = sh("bluetoothctl show", timeout=3)
+    return bool(out.strip()) and "no default controller" not in out.lower()
+
+
 def bt_detail(powered=None):
     if powered is None:
         powered = bt_powered()
     # A powered-off adapter (or one with no driver at all) must never report
     # cached/stale "connected" devices from bluez.
     if not powered:
-        return "Off"
+        return "Off" if bt_adapter_present() else "No adapter"
     lines = [l for l in sh("bluetoothctl devices Connected", timeout=3).splitlines()
              if l.strip()]
     return "%d connected" % len(lines) if lines else "On"
@@ -159,6 +165,221 @@ def set_sound_muted(muted):
 
 def set_sound_volume(value):
     sh("pactl set-sink-volume @DEFAULT_SINK@ %d%%" % max(0, min(100, int(value))))
+
+
+def default_sink_name():
+    """Name of the current default output; works with old and new pactl."""
+    name = sh("pactl get-default-sink")
+    if name:
+        return name
+    for line in sh("pactl info").splitlines():
+        if line.lower().startswith("default sink:"):
+            return line.split(":", 1)[1].strip()
+    return ""
+
+
+def set_sink_volume(name, value):
+    sh("pactl set-sink-volume %s %d%%" % (
+        shlex.quote(name), max(0, min(100, int(value)))))
+
+
+def set_sink_mute(name, muted):
+    sh("pactl set-sink-mute %s %s" % (
+        shlex.quote(name), "1" if muted else "0"))
+
+
+def sink_input_counts():
+    """Number of active streams per sink index (used as a 'playing' badge)."""
+    counts = {}
+    for line in sh("pactl list short sink-inputs").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[1].isdigit():
+            counts[parts[1]] = counts.get(parts[1], 0) + 1
+    return counts
+
+
+SINK_ICONS = {
+    "bluetooth": ("bluetooth-symbolic", "audio-headphones-symbolic"),
+    "hdmi": ("video-display-symbolic", "audio-volume-high-symbolic"),
+    "headphones": ("audio-headphones-symbolic", "audio-volume-high-symbolic"),
+    "speaker": ("audio-speakers-symbolic", "audio-volume-high-symbolic"),
+}
+
+
+def sink_icon_name(info):
+    """Pick an icon that matches the hardware behind a sink."""
+    text = " ".join(str(info.get(key) or "") for key in
+                    ("description", "name", "port", "icon_hint")).lower()
+    if any(tag in text for tag in ("bluez", "bluetooth", "a2dp")):
+        kind = "bluetooth"
+    elif any(tag in text for tag in ("hdmi", "displayport")):
+        kind = "hdmi"
+    elif "headphone" in text or "headset" in text:
+        kind = "headphones"
+    else:
+        kind = "speaker"
+    theme = None
+    if Gdk.Screen.get_default() is not None:
+        try:
+            theme = Gtk.IconTheme.get_default()
+        except Exception:
+            pass
+    for candidate in SINK_ICONS[kind]:
+        if theme is None or theme.has_icon(candidate):
+            return candidate
+    return "audio-volume-high-symbolic"
+
+
+def sound_sink_info():
+    """Enumerate every sink the sound server exposes for the user's hardware.
+
+    Returns a list of dicts with name, description, volume, mute, state, port,
+    icon, number of playing streams and whether the sink is the default one.
+    Nothing is hard-coded: sinks are discovered from `pactl list sinks` each
+    time, so hot-plugged USB / HDMI / Bluetooth outputs appear automatically.
+    """
+    default = default_sink_name()
+    playing = sink_input_counts()
+    sinks = []
+    current = None
+
+    def finish():
+        if not current or not current.get("name"):
+            return
+        current["label"] = current["description"] or current["name"]
+        current["icon"] = sink_icon_name(current)
+        current["is_default"] = current["name"] == default
+        current["playing"] = playing.get(current["index"], 0)
+        sinks.append(current)
+
+    for raw in sh("pactl list sinks", timeout=5).splitlines():
+        line = raw.strip()
+        if line.startswith("Sink #"):
+            finish()
+            current = {"index": line.split("#", 1)[1].strip(), "name": "",
+                       "description": "", "volume": 0, "muted": False,
+                       "state": "", "port": "", "icon_hint": ""}
+            continue
+        if current is None:
+            continue
+        if line.startswith("Name:"):
+            current["name"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Description:"):
+            description = line.split(":", 1)[1].strip()
+            if current.get("name", "").startswith("ou_analog_"):
+                description = description.replace("_", " ")
+            current["description"] = description
+        elif line.startswith("State:"):
+            current["state"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Mute:"):
+            current["muted"] = "yes" in line.split(":", 1)[1].lower()
+        elif line.startswith("Volume:"):
+            match = re.search(r"(\d+)%", line)
+            if match:
+                current["volume"] = int(match.group(1))
+        elif line.startswith("Active Port:"):
+            current["port"] = line.split(":", 1)[1].strip()
+        elif line.startswith("device.icon_name"):
+            current["icon_hint"] = line.split("=", 1)[1].strip().strip('"')
+    finish()
+    return sinks
+
+
+def sound_cards():
+    """Enumerate sound cards and their output profiles from `pactl list cards`.
+
+    A sink only exists for the card's active profile. Exposing the profiles is
+    what makes analog / HDMI / S-PDIF outputs reachable when the sound server
+    has selected a digital-only profile.
+    """
+    cards = []
+    current = None
+
+    def finish():
+        if current and current.get("name"):
+            if current.get("alsa_card"):
+                prefix = "ou_analog_%s_" % current["alsa_card"]
+                direct = any(
+                    len(parts) > 1 and parts[1].startswith(prefix)
+                    for parts in (line.split("\t") for line in
+                                  sh("pactl list short sinks").splitlines()))
+                if direct:
+                    current["profiles"].insert(0, {
+                        "name": "__direct__",
+                        "description": "Analog Stereo (direct output)",
+                        "available": True,
+                    })
+                    current["active"] = "__direct__"
+            current.pop("_in_profiles", None)
+            current.pop("_in_properties", None)
+            current.pop("index", None)
+            current.pop("alsa_card", None)
+            current["label"] = current["description"] or current["name"]
+            cards.append(current)
+
+    for raw in sh("pactl list cards", timeout=5).splitlines():
+        line = raw.strip()
+        if line.startswith("Card #"):
+            finish()
+            current = {"index": line.split("#", 1)[1].strip(), "name": "",
+                       "description": "", "active": "", "profiles": [],
+                       "alsa_card": "", "_in_profiles": False,
+                       "_in_properties": False}
+            continue
+        if current is None:
+            continue
+        if line.startswith("Name:"):
+            current["name"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Description:"):
+            current["description"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Active Profile:"):
+            current["active"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Profiles:"):
+            current["_in_profiles"] = True
+            current["_in_properties"] = False
+        elif line.startswith("Ports:"):
+            current["_in_profiles"] = False
+            current["_in_properties"] = False
+        elif line.startswith("Properties:"):
+            current["_in_properties"] = True
+            current["_in_profiles"] = False
+        elif current["_in_properties"] and line.startswith("device.description"):
+            current["description"] = line.split("=", 1)[1].strip().strip('"')
+        elif current["_in_properties"] and line.startswith("alsa.card ="):
+            current["alsa_card"] = line.split("=", 1)[1].strip().strip('"')
+        elif current["_in_profiles"]:
+            match = re.match(
+                r"^(.+):\s*(.+?)\s*\(sinks:\s*(\d+),.*available:\s*(yes|no)\)",
+                line)
+            if match:
+                name, description, sinks, available = match.groups()
+                if int(sinks) > 0 or name == "off":
+                    current["profiles"].append({
+                        "name": name,
+                        "description": description,
+                        "available": available == "yes",
+                    })
+    finish()
+    return cards
+
+
+def remove_direct_alsa_sinks(card_name):
+    """Release a direct sink before switching its card back to a profile."""
+    for line in sh("pactl list modules short").splitlines():
+        parts = line.split("\t")
+        if (len(parts) >= 3 and "module-alsa-sink" in parts[1] and
+                "sink_name=ou_analog_" in parts[2]):
+            match = re.search(r"ou_analog_(\d+)_(\d+)", parts[2])
+            if match and card_name_for_alsa(match.group(1)) == card_name:
+                sh("pactl unload-module " + shlex.quote(parts[0]))
+
+
+def set_card_profile(card_name, profile_name):
+    if profile_name == "__direct__":
+        return  # already active; the direct sink is this profile
+    remove_direct_alsa_sinks(card_name)
+    sh("pactl set-card-profile %s %s" % (
+        shlex.quote(card_name), shlex.quote(profile_name)))
 
 
 # ---- detail data / actions (used by right-click menus) --------------------- #
@@ -204,24 +425,98 @@ def eth_connection_action(action, name):
 
 
 def sound_sinks():
-    sinks, name, desc = [], None, None
-    for line in sh("pactl list sinks").splitlines():
-        text = line.strip()
-        if text.startswith("Sink #"):
-            if name:
-                sinks.append((name, desc or name))
-            name, desc = None, None
-        elif text.startswith("Name:") and name is None:
-            name = text.split(":", 1)[1].strip()
-        elif text.startswith("Description:") and desc is None:
-            desc = text.split(":", 1)[1].strip()
-    if name:
-        sinks.append((name, desc or name))
-    return sinks
+    """(name, description) pairs for every sink; kept as a small convenience."""
+    return [(sink["name"], sink["label"]) for sink in sound_sink_info()]
+
+
+def sink_alsa_device(name):
+    """(card, device) numbers for an ALSA-backed sink, else None."""
+    lines, found = [], False
+    for raw in sh("pactl list sinks", timeout=5).splitlines():
+        line = raw.strip()
+        if line.startswith("Sink #"):
+            if found:
+                break
+            lines = []
+            continue
+        if line == "Name: " + name:
+            found = True
+        if found:
+            lines.append(line)
+    if not found:
+        return None
+    card = device = description = None
+    for line in lines:
+        if line.startswith("Description:") and description is None:
+            description = line.split(":", 1)[1].strip()
+        elif line.startswith("alsa.card =") and card is None:
+            card = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("alsa.device =") and device is None:
+            device = line.split("=", 1)[1].strip().strip('"')
+    if card is None or device is None:
+        return None
+    return (card, device, description or name)
+
+
+def card_name_for_alsa(card_index):
+    current = None
+    for raw in sh("pactl list cards", timeout=5).splitlines():
+        line = raw.strip()
+        if line.startswith("Card #"):
+            current = None
+        elif line.startswith("Name:") and current is None:
+            current = line.split(":", 1)[1].strip()
+        elif current and line.startswith("alsa.card ="):
+            if line.split("=", 1)[1].strip().strip('"') == str(card_index):
+                return current
+    return ""
+
+
+def ensure_direct_alsa_sink(card_index, device_index, label):
+    """Create an ALSA sink that bypasses broken jack-detection profiles.
+
+    PulseAudio will not make a sink from an "unavailable" card profile the
+    default. A direct module-alsa-sink has no such restriction, so it is used
+    as a fallback when selecting an analog output fails.
+    """
+    name = "ou_analog_%s_%s" % (card_index, device_index)
+    short = sh("pactl list short sinks")
+    if any(line.split("\t")[1] == name for line in short.splitlines()
+           if "\t" in line):
+        return name
+    card_name = card_name_for_alsa(card_index)
+    if card_name:
+        sh("pactl set-card-profile %s off" % shlex.quote(card_name))
+    result = argv(["pactl", "load-module", "module-alsa-sink",
+                   "sink_name=" + name,
+                   "device=hw:%s,%s" % (card_index, device_index),
+                   "sink_properties=device.description=" +
+                   re.sub(r"[^A-Za-z0-9]+", "_", label).strip("_")])
+    if not result.strip().isdigit():
+        return ""
+    for _ in range(10):
+        short = sh("pactl list short sinks")
+        if any(line.split("\t")[1] == name for line in short.splitlines()
+               if "\t" in line):
+            # Some boards ship with ALSA Master attenuated (e.g. -17 dB),
+            # which makes the front jack much quieter than the rear one.
+            sh("amixer -c %s sset Master 100%%" % shlex.quote(str(card_index)))
+            return name
+        time.sleep(0.2)
+    return ""
 
 
 def set_default_sink(name):
     sh("pactl set-default-sink " + shlex.quote(name))
+    if default_sink_name() != name:
+        # Analog outputs on boards with broken jack detection are marked
+        # unavailable by PulseAudio, which refuses them as the default.
+        device = sink_alsa_device(name)
+        if device:
+            direct = ensure_direct_alsa_sink(device[0], device[1], device[2])
+            if direct:
+                sh("pactl set-default-sink " + shlex.quote(direct))
+                name = direct
     for line in sh("pactl list short sink-inputs").splitlines():
         index = line.split("\t")[0]
         sh("pactl move-sink-input %s %s" % (shlex.quote(index), shlex.quote(name)))
@@ -282,6 +577,37 @@ CSS_TEMPLATE = """
 .volume-icon { color: __sub__; }
 .volume-value { font-size: 12px; color: __sub__; min-width: 38px; }
 .footer-label { font-size: 10px; color: __muted__; }
+.sink-section-header { font-size: 10px; font-weight: bold; color: __muted__; }
+.sink-row {
+    background-color: __tile_bg__;
+    border-radius: 12px;
+    padding: 6px;
+}
+.sink-row:hover { background-color: __tile_hover__; }
+.sink-icon { color: __sub__; }
+.sink-name { font-size: 12px; color: __text__; }
+.sink-playing { font-size: 10px; color: __accent__; }
+.sink-badge { font-size: 9px; font-weight: bold; color: __sub__; }
+.sink-badge.is-default {
+    color: #ffffff; background-color: __accent__;
+    border-radius: 8px; padding: 1px 6px;
+}
+.sink-empty { font-size: 11px; color: __muted__; }
+.sink-mute, .sink-use {
+    background-color: __close_bg__; color: __close_text__;
+    border-radius: 10px; min-width: 26px; min-height: 24px; padding: 0 6px;
+    font-size: 10px;
+}
+.sink-mute:hover, .sink-use:hover { background-color: __close_hover__; }
+.sink-mute:checked { background-color: __accent__; color: #ffffff; }
+.sink-use:checked { background-color: __accent__; color: #ffffff; }
+.sink-value { font-size: 11px; color: __sub__; min-width: 38px; }
+.card-section-header { font-size: 10px; font-weight: bold; color: __muted__; }
+.card-row {
+    background-color: __tile_bg__; border-radius: 10px; padding: 6px;
+}
+.card-name { font-size: 11px; color: __text__; }
+.card-empty { font-size: 11px; color: __muted__; }
 scale trough { background-color: __trough__; border-radius: 4px; min-height: 6px; }
 scale highlight { background-color: __accent__; border-radius: 4px; }
 scale slider {
@@ -409,6 +735,178 @@ class Tile(Gtk.ToggleButton):
             self.on_toggled(self.get_active())
 
 
+class SinkRow(Gtk.Grid):
+    """A single detected output device with its own volume and mute controls."""
+
+    def __init__(self, info, on_volume, on_mute, on_default):
+        super().__init__(column_spacing=8, row_spacing=4)
+        self.name = info["name"]
+        self.on_volume = on_volume
+        self.on_mute = on_mute
+        self.on_default = on_default
+        self._syncing = False
+        self._dragging = False
+        self.get_style_context().add_class("sink-row")
+
+        self.icon = Gtk.Image.new_from_icon_name(info["icon"], Gtk.IconSize.BUTTON)
+        self.icon.set_pixel_size(20)
+        self.icon.get_style_context().add_class("sink-icon")
+        self.attach(self.icon, 0, 0, 1, 2)
+
+        name_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.name_label = Gtk.Label(label=info["label"])
+        self.name_label.get_style_context().add_class("sink-name")
+        self.name_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.name_label.set_max_width_chars(30)
+        self.name_label.set_halign(Gtk.Align.START)
+        self.playing = Gtk.Label(label="")
+        self.playing.get_style_context().add_class("sink-playing")
+        name_box.pack_start(self.name_label, True, True, 0)
+        name_box.pack_start(self.playing, False, False, 0)
+        self.attach(name_box, 1, 0, 1, 1)
+
+        self.badge = Gtk.Label(label="")
+        self.badge.get_style_context().add_class("sink-badge")
+        self.attach(self.badge, 2, 0, 1, 1)
+
+        self.mute = Gtk.ToggleButton()
+        self.mute.set_relief(Gtk.ReliefStyle.NONE)
+        self.mute.set_can_focus(False)
+        self.mute.get_style_context().add_class("sink-mute")
+        self.mute_icon = Gtk.Image.new_from_icon_name(
+            "audio-volume-high-symbolic", Gtk.IconSize.BUTTON)
+        self.mute.add(self.mute_icon)
+        self.mute.connect("toggled", self._on_mute)
+        self.attach(self.mute, 3, 0, 1, 1)
+
+        self.scale = Gtk.Scale.new_with_range(
+            Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        self.scale.set_draw_value(False)
+        self.scale.set_hexpand(True)
+        self.scale.connect("value-changed", self._on_volume)
+        self.scale.connect("button-press-event", lambda *_: setattr(self, "_dragging", True))
+        self.scale.connect("button-release-event", self._on_drag_end)
+        self.attach(self.scale, 1, 1, 1, 1)
+
+        self.value = Gtk.Label(label="")
+        self.value.get_style_context().add_class("sink-value")
+        self.attach(self.value, 2, 1, 1, 1)
+
+        self.use = Gtk.ToggleButton(label="Use")
+        self.use.set_relief(Gtk.ReliefStyle.NONE)
+        self.use.set_can_focus(False)
+        self.use.get_style_context().add_class("sink-use")
+        self.use.set_tooltip_text("Use as default output")
+        self.use.connect("toggled", self._on_use)
+        self.attach(self.use, 3, 1, 1, 1)
+
+    def _on_drag_end(self, *_args):
+        self._dragging = False
+        GLib.timeout_add(200, self.on_volume, self.name,
+                         int(round(self.scale.get_value())))
+
+    def _on_volume(self, scale):
+        if self._syncing:
+            return
+        value = int(round(scale.get_value()))
+        self.value.set_label("%d%%" % value)
+        self.on_volume(self.name, value)
+
+    def _on_mute(self, _button):
+        if not self._syncing:
+            self.on_mute(self.name, self.mute.get_active())
+
+    def _on_use(self, button):
+        if self._syncing:
+            return
+        if not button.get_active():
+            # The default output cannot be un-selected; another row selects it.
+            self._syncing = True
+            button.set_active(True)
+            self._syncing = False
+            return
+        self.on_default(self.name)
+
+    def update(self, info, default):
+        self._syncing = True
+        self.name_label.set_label(info["label"])
+        icon = "audio-volume-muted-symbolic" if info["muted"] else info["icon"]
+        for widget in (self.icon, self.mute_icon):
+            if widget.get_icon_name()[0] != icon:
+                widget.set_from_icon_name(icon, Gtk.IconSize.BUTTON)
+        self.playing.set_label("▶ %d" % info["playing"] if info["playing"] else "")
+        self.badge.set_label("DEFAULT" if default else "")
+        badge_ctx = self.badge.get_style_context()
+        if default:
+            badge_ctx.add_class("is-default")
+        else:
+            badge_ctx.remove_class("is-default")
+        self.mute.set_active(info["muted"])
+        self.mute.set_tooltip_text("Unmute" if info["muted"] else "Mute")
+        if not self._dragging:
+            self.scale.set_value(info["volume"])
+        self.value.set_label("%d%%" % info["volume"])
+        self.use.set_active(default)
+        self.use.set_label("✓" if default else "Use")
+        self._syncing = False
+
+
+class CardRow(Gtk.Box):
+    """Profile picker for one physical sound card (analog / digital / HDMI …)."""
+
+    def __init__(self, info, on_profile):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        self.name = info["name"]
+        self.on_profile = on_profile
+        self._syncing = False
+        self._labels = []
+        self._profile_names = []
+        self.get_style_context().add_class("card-row")
+
+        label = Gtk.Label(label=info["label"])
+        label.get_style_context().add_class("card-name")
+        label.set_halign(Gtk.Align.START)
+        label.set_ellipsize(Pango.EllipsizeMode.END)
+        label.set_max_width_chars(36)
+        self.pack_start(label, False, False, 0)
+
+        self.combo = Gtk.ComboBoxText()
+        self.combo.set_hexpand(True)
+        self.combo.connect("changed", self._on_changed)
+        self.pack_start(self.combo, False, False, 0)
+
+    def _on_changed(self, _combo):
+        if self._syncing:
+            return
+        index = self.combo.get_active()
+        if 0 <= index < len(self._profile_names):
+            self.on_profile(self.name, self._profile_names[index])
+
+    def update(self, info):
+        labels = []
+        for profile in info["profiles"]:
+            label = profile["description"] or profile["name"]
+            if not profile["available"] and profile["name"] != info["active"]:
+                label += " (no jack)"
+            labels.append(label)
+        names = [profile["name"] for profile in info["profiles"]]
+        if labels != self._labels:
+            self._syncing = True
+            self.combo.remove_all()
+            for label in labels:
+                self.combo.append_text(label)
+            self._labels = labels
+            self._profile_names = names
+            self._syncing = False
+        self._syncing = True
+        try:
+            self.combo.set_active(
+                names.index(info["active"]) if info["active"] in names else -1)
+        except Exception:
+            pass
+        self._syncing = False
+
+
 class ControlPanel:
     def __init__(self):
         self.window = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
@@ -520,18 +1018,68 @@ class ControlPanel:
         root.pack_start(grid, False, False, 0)
 
         volbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        volicon = Gtk.Image.new_from_icon_name("audio-volume-high-symbolic", Gtk.IconSize.BUTTON)
-        volicon.get_style_context().add_class("volume-icon")
+        self.volicon = Gtk.Image.new_from_icon_name(
+            "audio-volume-high-symbolic", Gtk.IconSize.BUTTON)
+        self.volicon.get_style_context().add_class("volume-icon")
         self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
         self.scale.set_draw_value(False)
         self.scale.set_hexpand(True)
         self.scale.connect("value-changed", self._on_volume)
+        self.scale.connect("button-press-event",
+                           lambda *_: setattr(self, "_master_dragging", True))
+        self.scale.connect("button-release-event",
+                           lambda *_: setattr(self, "_master_dragging", False))
         self.volvalue = Gtk.Label(label="")
         self.volvalue.get_style_context().add_class("volume-value")
-        volbox.pack_start(volicon, False, False, 0)
+        volbox.pack_start(self.volicon, False, False, 0)
         volbox.pack_start(self.scale, True, True, 0)
         volbox.pack_start(self.volvalue, False, False, 0)
         root.pack_start(volbox, False, False, 0)
+
+        # Hardware outputs: every sink reported by the sound server gets its
+        # own row (icon, mute, volume, default selector), rebuilt on hotplug.
+        sink_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        sink_header_label = Gtk.Label(label="OUTPUT DEVICES")
+        sink_header_label.get_style_context().add_class("sink-section-header")
+        sink_header_label.set_halign(Gtk.Align.START)
+        self.sink_count = Gtk.Label(label="(0)")
+        self.sink_count.get_style_context().add_class("sink-section-header")
+        sink_header.pack_start(sink_header_label, False, False, 0)
+        sink_header.pack_start(self.sink_count, False, False, 0)
+        root.pack_start(sink_header, False, False, 0)
+
+        self.sink_rows = {}
+        self._sinks_built = False
+        self._last_sink_names = set()
+        self._fallback_done = False
+        self.sink_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.sink_empty = Gtk.Label(label="No output devices detected")
+        self.sink_empty.get_style_context().add_class("sink-empty")
+        self.sink_empty.set_halign(Gtk.Align.START)
+        self.sink_empty.set_no_show_all(True)
+        self.sink_scroller = Gtk.ScrolledWindow()
+        self.sink_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.sink_scroller.set_min_content_height(84)
+        self._size_sink_list()
+        self.sink_scroller.add(self.sink_list)
+        root.pack_start(self.sink_scroller, False, False, 0)
+
+        # Sound-card profiles decide which hardware outputs exist at all,
+        # e.g. switching a card from S/PDIF to Analog Stereo creates its sink.
+        card_header = Gtk.Label(label="SOUND CARD PROFILES")
+        card_header.get_style_context().add_class("card-section-header")
+        card_header.set_halign(Gtk.Align.START)
+        root.pack_start(card_header, False, False, 0)
+
+        self.card_rows = {}
+        self._cards_built = False
+        self.card_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.card_empty = Gtk.Label(label="No sound cards detected")
+        self.card_empty.get_style_context().add_class("card-empty")
+        self.card_empty.set_halign(Gtk.Align.START)
+        self.card_empty.set_no_show_all(True)
+        self.card_list.pack_start(self.card_empty, False, False, 0)
+        root.pack_start(self.card_list, False, False, 0)
 
         self.footer = Gtk.Label(label="")
         self.footer.get_style_context().add_class("footer-label")
@@ -545,6 +1093,7 @@ class ControlPanel:
         self.tray.connect("popup-menu", self._on_tray_menu)
 
         self._syncing_volume = False
+        self._master_dragging = False
         self._apply_theme()
         self.refresh()
         GLib.timeout_add_seconds(REFRESH_SECONDS, self._periodic)
@@ -733,6 +1282,7 @@ class ControlPanel:
             self._hide_panel()
         else:
             self.refresh()
+            self._size_sink_list()
             self._get_click_catcher().show_all()
             self.window.show_all()
             self._place()
@@ -940,18 +1490,52 @@ class ControlPanel:
             self._add_item(menu, "Unmute" if muted else "Mute",
                            lambda m=muted: set_sound_muted(not m))
             for level in (25, 50, 100):
-                self._add_item(menu, "Set volume %d%%" % level,
+                self._add_item(menu, "Set default volume %d%%" % level,
                                lambda v=level: set_sound_volume(v))
             menu.append(Gtk.SeparatorMenuItem())
-            self._add_item(menu, "Output device", sensitive=False)
-            default = sh("pactl get-default-sink")
-            sinks = sound_sinks()
+            sinks = sound_sink_info()
+            self._add_item(menu, "Output devices (%d)" % len(sinks), sensitive=False)
             if not sinks:
                 self._add_item(menu, "  No output devices", sensitive=False)
-            for name, description in sinks:
-                mark = "✓ " if name == default else "   "
-                self._add_item(menu, mark + description,
-                               lambda n=name: set_default_sink(n))
+            for sink in sinks:
+                name = sink["name"]
+                state = "Muted" if sink["muted"] else "%d%%" % sink["volume"]
+                if sink["playing"]:
+                    state += ", %d playing" % sink["playing"]
+                mark = "✓ " if sink["is_default"] else "   "
+                item = self._add_item(menu, "%s%s — %s" % (mark, sink["label"], state))
+                submenu = Gtk.Menu()
+                if not sink["is_default"]:
+                    self._add_item(submenu, "Set as default",
+                                   lambda n=name: set_default_sink(n))
+                self._add_item(
+                    submenu, "Unmute" if sink["muted"] else "Mute",
+                    lambda n=name, m=sink["muted"]: set_sink_mute(n, not m))
+                for level in (25, 50, 100):
+                    self._add_item(
+                        submenu, "Set volume %d%%" % level,
+                        lambda n=name, v=level: set_sink_volume(n, v))
+                item.set_submenu(submenu)
+            menu.append(Gtk.SeparatorMenuItem())
+            cards = sound_cards()
+            self._add_item(menu, "Sound card profiles (%d)" % len(cards),
+                           sensitive=False)
+            if not cards:
+                self._add_item(menu, "  No sound cards", sensitive=False)
+            for card in cards:
+                item = self._add_item(menu, card["label"])
+                submenu = Gtk.Menu()
+                for profile in card["profiles"]:
+                    description = profile["description"] or profile["name"]
+                    if (not profile["available"] and
+                            profile["name"] != card["active"]):
+                        description += " (no jack)"
+                    mark = "✓ " if profile["name"] == card["active"] else "   "
+                    self._add_item(
+                        submenu, mark + description,
+                        lambda n=card["name"], p=profile["name"]:
+                        set_card_profile(n, p))
+                item.set_submenu(submenu)
 
         self._suspend_catcher_for_menu(menu)
         menu.show_all()
@@ -972,6 +1556,106 @@ class ControlPanel:
             set_sound_muted(False)
         GLib.timeout_add(300, self.refresh)
 
+    def _sink_action(self, callback, *args):
+        callback(*args)
+        GLib.timeout_add(200, self.refresh)
+        return False  # must be false when used as a GLib timeout callback
+
+    def _size_sink_list(self):
+        """Show every detected sink; only scroll if the screen is too short.
+
+        A GtkScrolledWindow requests its min-content-height, not the height of
+        its child, so the viewport has to be sized from the rows themselves.
+        """
+        screen = Gdk.Screen.get_default()
+        # Header, tiles, master volume, footer and margins need ~430 px.
+        cap = max(84, (screen.get_height() if screen else 1080) - 430)
+        visible = [child for child in self.sink_list.get_children()
+                   if child.get_visible()]
+        needed = 0
+        if visible:
+            for child in visible:
+                _minimum, natural = child.get_preferred_size()
+                needed += natural.height
+            needed += 6 * (len(visible) - 1)  # sink_list spacing
+        height = min(needed, cap) if needed else 0
+        self.sink_scroller.set_min_content_height(height)
+        self.sink_scroller.set_max_content_height(cap)
+
+    def _refresh_sinks(self):
+        """Rebuild rows when hardware changes, otherwise just refresh values."""
+        sinks = sound_sink_info()
+        names = set(sink["name"] for sink in sinks)
+        if names != self._last_sink_names:
+            self._fallback_done = False
+            removed = self._last_sink_names - names
+            if any(name.startswith("ou_analog_") for name in removed):
+                bluetooth = [sink for sink in sinks
+                             if sink["name"].startswith("bluez_")]
+                if (bluetooth and not self._fallback_done and
+                        not default_sink_name().startswith("bluez_")):
+                    # Jack unplugged: hand audio to the headset, not HDMI.
+                    self._fallback_done = True
+                    GLib.timeout_add(300, self._sink_action,
+                                     set_default_sink, bluetooth[0]["name"])
+            self._last_sink_names = names
+        if (not self._sinks_built or
+                set(sink["name"] for sink in sinks) != set(self.sink_rows)):
+            self._sinks_built = True
+            for child in self.sink_list.get_children():
+                self.sink_list.remove(child)
+            self.sink_rows.clear()
+            for sink in sinks:
+                row = SinkRow(
+                    sink,
+                    lambda name, value: self._sink_action(
+                        set_sink_volume, name, value),
+                    lambda name, muted: self._sink_action(
+                        set_sink_mute, name, muted),
+                    lambda name: self._sink_action(set_default_sink, name))
+                self.sink_rows[row.name] = row
+                self.sink_list.pack_start(row, False, False, 0)
+            self.sink_list.pack_start(self.sink_empty, False, False, 0)
+            self.sink_list.show_all()
+            self._size_sink_list()
+            if self.window.get_visible():
+                GLib.idle_add(self._fit_panel)
+        self.sink_empty.set_visible(not sinks)
+        self.sink_count.set_label("(%d)" % len(sinks))
+        for sink in sinks:
+            self.sink_rows[sink["name"]].update(sink, sink["is_default"])
+        return sinks
+
+    def _card_action(self, callback, *args):
+        callback(*args)
+        # Profile switches can take a moment to create/remove sinks.
+        GLib.timeout_add(500, self.refresh)
+        GLib.timeout_add(1500, self.refresh)
+        return False
+
+    def _refresh_cards(self):
+        """Keep one profile picker per detected sound card."""
+        cards = sound_cards()
+        if (not self._cards_built or
+                set(card["name"] for card in cards) != set(self.card_rows)):
+            self._cards_built = True
+            for child in self.card_list.get_children():
+                self.card_list.remove(child)
+            self.card_rows.clear()
+            for card in cards:
+                row = CardRow(
+                    card,
+                    lambda name, profile: self._card_action(
+                        set_card_profile, name, profile))
+                self.card_rows[row.name] = row
+                self.card_list.pack_start(row, False, False, 0)
+            self.card_list.pack_start(self.card_empty, False, False, 0)
+            self.card_list.show_all()
+        self.card_empty.set_visible(not cards)
+        for card in cards:
+            self.card_rows[card["name"]].update(card)
+        return cards
+
     def _periodic(self):
         self.refresh()
         return True
@@ -991,8 +1675,17 @@ class ControlPanel:
         muted = sound_muted()
         volume = sound_volume()
         self.sound.set_state(not muted, "Muted" if muted else "%d%%" % volume)
+        self._refresh_cards()
+        sinks = self._refresh_sinks()
+        active = next((sink for sink in sinks if sink["is_default"]), None)
+        icon = ("audio-volume-muted-symbolic" if muted else
+                (active["icon"] if active else "audio-volume-high-symbolic"))
+        if self.volicon.get_icon_name()[0] != icon:
+            self.volicon.set_from_icon_name(icon, Gtk.IconSize.BUTTON)
+        self.volicon.set_tooltip_text(active["label"] if active else "Default output")
         self._syncing_volume = True
-        self.scale.set_value(volume)
+        if not self._master_dragging:
+            self.scale.set_value(volume)
         self._syncing_volume = False
         self.volvalue.set_label("%d%%" % volume)
 
@@ -1000,14 +1693,17 @@ class ControlPanel:
         now = datetime.now()
         self.clock.set_label(now.strftime("%H:%M:%S"))
         self.date.set_label(now.strftime("%a, %d %b %Y"))
+        level = "muted" if muted else str(volume) + "%"
         self.footer.set_label(
-            "Wi-Fi: %s  •  LAN: %s  •  BT: %s  •  Vol: %s"
+            "Wi-Fi: %s  •  LAN: %s  •  BT: %s\nOutput: %s — %s"
             % ("on" if wifi_on else "off", "on" if lan_on else "off",
-               "on" if bt_on else "off", "muted" if muted else str(volume) + "%"))
+               "on" if bt_on else "off",
+               active["label"] if active else "none", level))
         self.tray.set_tooltip_text(
-            "%s\nWi-Fi: %s | LAN: %s | Bluetooth: %s | Sound: %s"
+            "%s\nWi-Fi: %s | LAN: %s | Bluetooth: %s\nSound: %s (%s)"
             % (APP_TITLE, "on" if wifi_on else "off", "on" if lan_on else "off",
-               "on" if bt_on else "off", "muted" if muted else str(volume) + "%"))
+               "on" if bt_on else "off",
+               active["label"] if active else "no device", level))
 
 
 if __name__ == "__main__":

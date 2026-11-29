@@ -1,13 +1,14 @@
 # OU Quick Settings
 
-**Version:** 0.1.1
+**Version:** 0.2.0
 
 Android-style quick settings panel that lives in the XFCE system tray on OU OS.
 
 ## What it does
 
 A tray icon sits in the notification area. Left-click it to pop up a panel
-with a live clock (HH:MM:SS) + date, four tiles and a volume slider:
+with a live clock (HH:MM:SS) + date, four tiles, a volume slider for the
+default output, and a list of every output device the sound server detects:
 
 | Tile | Action | Backend |
 |------|--------|---------|
@@ -22,7 +23,37 @@ Right-click any tile for its detail menu:
 - **Bluetooth** – power on/off, **Search Devices** to scan for nearby devices
   (with Connect / Pair / Disconnect actions), per-device Connect / Disconnect submenu
 - **LAN** – connect/disconnect Ethernet, activate/deactivate saved connections
-- **Sound** – mute/unmute, volume presets, choose the default output sink
+- **Sound** – mute/unmute, volume presets, and per-device submenus to select
+  the default output, mute/unmute or set the volume of each detected sink
+
+### Output devices
+
+The panel lists every sink currently exposed by PulseAudio/PipeWire — built-in
+speakers, headphones, USB audio, HDMI/DisplayPort and Bluetooth headsets — so
+the controls always match the user's actual hardware. Devices are rediscovered
+on every refresh, so hot-plugged outputs appear and vanished ones disappear
+without a restart. Each row shows a hardware-type icon, the device name, a
+`DEFAULT` badge, a "playing streams" count, a mute button, an independent
+volume slider and a **Use** button that makes that sink the default (existing
+streams are moved to it too). The slider at the top always controls the current
+default output. The list grows to show every detected device and only scrolls
+when the panel would not fit on screen.
+
+### Sound card profiles
+
+A sink only exists for the profile currently active on its card. The panel
+therefore also lists each detected sound card with a profile selector: switch
+the internal card from Digital Stereo (IEC958) to **Analog Stereo** (or a
+Bluetooth card between A2DP and Handsfree) and the corresponding output device
+appears in the list above immediately. Profiles whose jack is not detected are
+marked "no jack" but can still be selected if you want to force them.
+
+On machines whose analog jack detection is broken, PulseAudio refuses to make
+the profile-managed analog sink the default. Selecting it with **Use** then
+automatically creates a direct `module-alsa-sink` for the same hardware (with
+no jack-detection restriction), makes that the default and moves active
+streams to it. Choosing another card profile later removes that direct sink
+first, so the device is free for the profile-managed sink.
 
 Right-click the tray icon for **Open panel** / a **Theme** submenu /
 **Quit**. Theme defaults to **Follow OU Setting** (the day/night switch in
@@ -34,6 +65,18 @@ Left-click the clock or date to show/hide a month calendar above the tiles.
 Click it again to close; `Esc` closes the calendar first, then the panel.
 
 State refreshes every 3 seconds and immediately after each action.
+
+## Auto-detection
+
+The panel discovers everything at runtime: sinks (built-in, USB, HDMI,
+Bluetooth), sound cards and their profiles, the current default output,
+hardware type from sink/port names, and the number of active streams. Rows are
+rebuilt when devices are added or removed, so hot-plugging needs no restart.
+When a direct analog sink is created, ALSA's `Master` control is also raised to
+100% so boards that ship with it attenuated do not stay quiet.
+
+This requires a PulseAudio-compatible `pactl` (PulseAudio or PipeWire's
+PulseAudio layer). Plain-ALSA-only or JACK-only setups are not enumerated.
 
 ## Opacity
 
@@ -62,7 +105,7 @@ in a given image, otherwise two tray instances start on login.
 ## Image build
 
 ```sh
-PKGDIR=/opt/ou-control-panel sh packaging/build_deb.sh 0.1.1
+PKGDIR=/opt/ou-control-panel sh packaging/build_deb.sh 0.2.0
 ```
 
 This generates a launcher whose `Exec=` line matches the chosen `PKGDIR`.
