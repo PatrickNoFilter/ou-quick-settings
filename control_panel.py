@@ -709,7 +709,9 @@ class Tile(Gtk.ToggleButton):
         box.set_halign(Gtk.Align.CENTER)
         box.set_valign(Gtk.Align.CENTER)
         self.image = Gtk.Image.new_from_icon_name(icon_off, Gtk.IconSize.DIALOG)
-        self.image.set_pixel_size(28)
+        # Some icon themes only ship symbolic icons at fixed pixel sizes;
+        # 28 px falls back to a broken-image placeholder there, 24 px is safe.
+        self.image.set_pixel_size(24)
         lbl = Gtk.Label(label=title)
         lbl.get_style_context().add_class("tile-title")
         self.subtitle = Gtk.Label(label="")

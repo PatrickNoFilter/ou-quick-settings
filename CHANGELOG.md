@@ -4,6 +4,8 @@
 
 - At startup every detected sink (hardware and virtual) is set to 30% volume;
   mute states are preserved.
+- Tile icons use a 24 px size so themes that ship fixed-size symbolic icons
+  (instead of scalable SVGs) do not show broken-image placeholders.
 
 - New "Output devices" section in the panel: every sink detected on the user's
   hardware (built-in, headphones, USB, HDMI/DisplayPort, Bluetooth) is listed
