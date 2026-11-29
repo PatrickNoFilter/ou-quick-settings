@@ -18,6 +18,53 @@ APP_TITLE = "OU Quick Settings"
 REFRESH_SECONDS = 3
 STARTUP_VOLUME = 30
 
+# Bundled icons are used instead of theme icon names so the panel looks the
+# same under every GTK/XFCE icon theme.
+ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+TILE_ICON_ASSETS = {
+    "network-wireless-symbolic": "wifi",
+    "network-wireless-offline-symbolic": "wifi-off",
+    "bluetooth-symbolic": "bluetooth",
+    "network-wired-symbolic": "ethernet",
+    "audio-volume-high-symbolic": "speaker",
+    "audio-volume-muted-symbolic": "speaker-muted",
+}
+ICON_FALLBACKS = {
+    "wifi": "network-wireless-symbolic",
+    "wifi-off": "network-wireless-offline-symbolic",
+    "bluetooth": "bluetooth-symbolic",
+    "ethernet": "network-wired-symbolic",
+    "speaker": "audio-volume-high-symbolic",
+    "speaker-muted": "audio-volume-muted-symbolic",
+    "headphones": "audio-headphones-symbolic",
+    "display": "video-display-symbolic",
+    "tray": "preferences-system-symbolic",
+}
+
+
+def icon_path(name, variant="white"):
+    path = os.path.join(ICON_DIR, variant, name + ".svg")
+    return path if os.path.isfile(path) else ""
+
+
+def set_image_icon(image, name, variant="white", size=24):
+    """Load a bundled icon into an existing Gtk.Image."""
+    path = icon_path(name, variant)
+    if path:
+        try:
+            image.set_from_file(path)
+            image.set_pixel_size(size)
+            return
+        except Exception:
+            pass
+    image.set_from_icon_name(ICON_FALLBACKS.get(name, name), Gtk.IconSize.BUTTON)
+
+
+def new_image(name, variant="white", size=24):
+    image = Gtk.Image()
+    set_image_icon(image, name, variant, size)
+    return image
+
 
 def sh(command, timeout=4):
     try:
@@ -212,15 +259,15 @@ def sink_input_counts():
 
 
 SINK_ICONS = {
-    "bluetooth": ("bluetooth-symbolic", "audio-headphones-symbolic"),
-    "hdmi": ("video-display-symbolic", "audio-volume-high-symbolic"),
-    "headphones": ("audio-headphones-symbolic", "audio-volume-high-symbolic"),
-    "speaker": ("audio-speakers-symbolic", "audio-volume-high-symbolic"),
+    "bluetooth": "bluetooth",
+    "hdmi": "display",
+    "headphones": "headphones",
+    "speaker": "speaker",
 }
 
 
 def sink_icon_name(info):
-    """Pick an icon that matches the hardware behind a sink."""
+    """Pick a bundled icon that matches the hardware behind a sink."""
     text = " ".join(str(info.get(key) or "") for key in
                     ("description", "name", "port", "icon_hint")).lower()
     if any(tag in text for tag in ("bluez", "bluetooth", "a2dp")):
@@ -231,16 +278,7 @@ def sink_icon_name(info):
         kind = "headphones"
     else:
         kind = "speaker"
-    theme = None
-    if Gdk.Screen.get_default() is not None:
-        try:
-            theme = Gtk.IconTheme.get_default()
-        except Exception:
-            pass
-    for candidate in SINK_ICONS[kind]:
-        if theme is None or theme.has_icon(candidate):
-            return candidate
-    return "audio-volume-high-symbolic"
+    return SINK_ICONS[kind]
 
 
 def sound_sink_info():
@@ -699,8 +737,8 @@ class Tile(Gtk.ToggleButton):
         self.set_relief(Gtk.ReliefStyle.NONE)
         self.set_can_focus(False)
         self._syncing = False
-        self.icon_on = icon_on
-        self.icon_off = icon_off
+        self.icon_on = TILE_ICON_ASSETS.get(icon_on, icon_on)
+        self.icon_off = TILE_ICON_ASSETS.get(icon_off, icon_off)
         self.on_toggled = on_toggled
         self.detail_key = detail_key
         self.on_detail = on_detail
@@ -708,10 +746,8 @@ class Tile(Gtk.ToggleButton):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         box.set_halign(Gtk.Align.CENTER)
         box.set_valign(Gtk.Align.CENTER)
-        self.image = Gtk.Image.new_from_icon_name(icon_off, Gtk.IconSize.DIALOG)
-        # Some icon themes only ship symbolic icons at fixed pixel sizes;
-        # 28 px falls back to a broken-image placeholder there, 24 px is safe.
-        self.image.set_pixel_size(24)
+        self._current_icon = self.icon_off
+        self.image = new_image(self.icon_off, "white", 24)
         lbl = Gtk.Label(label=title)
         lbl.get_style_context().add_class("tile-title")
         self.subtitle = Gtk.Label(label="")
@@ -741,8 +777,9 @@ class Tile(Gtk.ToggleButton):
         else:
             ctx.remove_class("on")
         icon = self.icon_on if active else self.icon_off
-        if self.image.get_icon_name() != (icon, Gtk.IconSize.DIALOG):
-            self.image.set_from_icon_name(icon, Gtk.IconSize.DIALOG)
+        if self._current_icon != icon:
+            set_image_icon(self.image, icon, "white", 24)
+            self._current_icon = icon
         self.subtitle.set_label(subtitle or "")
 
     def _toggled(self, _button):
@@ -763,8 +800,8 @@ class SinkRow(Gtk.Grid):
         self._dragging = False
         self.get_style_context().add_class("sink-row")
 
-        self.icon = Gtk.Image.new_from_icon_name(info["icon"], Gtk.IconSize.BUTTON)
-        self.icon.set_pixel_size(20)
+        self._icon = info["icon"]
+        self.icon = new_image(self._icon, "sub", 20)
         self.icon.get_style_context().add_class("sink-icon")
         self.attach(self.icon, 0, 0, 1, 2)
 
@@ -788,8 +825,9 @@ class SinkRow(Gtk.Grid):
         self.mute.set_relief(Gtk.ReliefStyle.NONE)
         self.mute.set_can_focus(False)
         self.mute.get_style_context().add_class("sink-mute")
-        self.mute_icon = Gtk.Image.new_from_icon_name(
-            "audio-volume-high-symbolic", Gtk.IconSize.BUTTON)
+        self._mute_icon = "speaker"
+        self._mute_variant = "sub"
+        self.mute_icon = new_image("speaker", "sub", 16)
         self.mute.add(self.mute_icon)
         self.mute.connect("toggled", self._on_mute)
         self.attach(self.mute, 3, 0, 1, 1)
@@ -845,10 +883,15 @@ class SinkRow(Gtk.Grid):
     def update(self, info, default):
         self._syncing = True
         self.name_label.set_label(info["label"])
-        icon = "audio-volume-muted-symbolic" if info["muted"] else info["icon"]
-        for widget in (self.icon, self.mute_icon):
-            if widget.get_icon_name()[0] != icon:
-                widget.set_from_icon_name(icon, Gtk.IconSize.BUTTON)
+        icon = "speaker-muted" if info["muted"] else info["icon"]
+        if self._icon != icon:
+            set_image_icon(self.icon, icon, "sub", 20)
+            self._icon = icon
+        variant = "white" if info["muted"] else "sub"
+        if self._mute_icon != icon or self._mute_variant != variant:
+            set_image_icon(self.mute_icon, icon, variant, 16)
+            self._mute_icon = icon
+            self._mute_variant = variant
         self.playing.set_label("▶ %d" % info["playing"] if info["playing"] else "")
         self.badge.set_label("DEFAULT" if default else "")
         badge_ctx = self.badge.get_style_context()
@@ -1033,8 +1076,8 @@ class ControlPanel:
         root.pack_start(grid, False, False, 0)
 
         volbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        self.volicon = Gtk.Image.new_from_icon_name(
-            "audio-volume-high-symbolic", Gtk.IconSize.BUTTON)
+        self._volicon_name = "speaker"
+        self.volicon = new_image("speaker", "sub", 16)
         self.volicon.get_style_context().add_class("volume-icon")
         self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
         self.scale.set_draw_value(False)
@@ -1102,7 +1145,9 @@ class ControlPanel:
         self.footer.set_max_width_chars(52)
         root.pack_start(self.footer, False, False, 0)
 
-        self.tray = Gtk.StatusIcon.new_from_icon_name("preferences-system-symbolic")
+        tray_icon = icon_path("tray", "white")
+        self.tray = (Gtk.StatusIcon.new_from_file(tray_icon) if tray_icon else
+                     Gtk.StatusIcon.new_from_icon_name("preferences-system-symbolic"))
         self.tray.set_title(APP_TITLE)
         self.tray.connect("activate", self._on_tray)
         self.tray.connect("popup-menu", self._on_tray_menu)
@@ -1694,10 +1739,11 @@ class ControlPanel:
         self._refresh_cards()
         sinks = self._refresh_sinks()
         active = next((sink for sink in sinks if sink["is_default"]), None)
-        icon = ("audio-volume-muted-symbolic" if muted else
-                (active["icon"] if active else "audio-volume-high-symbolic"))
-        if self.volicon.get_icon_name()[0] != icon:
-            self.volicon.set_from_icon_name(icon, Gtk.IconSize.BUTTON)
+        icon = ("speaker-muted" if muted else
+                (active["icon"] if active else "speaker"))
+        if self._volicon_name != icon:
+            set_image_icon(self.volicon, icon, "sub", 16)
+            self._volicon_name = icon
         self.volicon.set_tooltip_text(active["label"] if active else "Default output")
         self._syncing_volume = True
         if not self._master_dragging:

@@ -63,8 +63,8 @@ def test_multiple_sinks():
     assert sinks[0]["volume"] == 70 and sinks[0]["playing"] == 2
     assert sinks[0]["port"] == "analog-output-speaker"
     assert sinks[1]["muted"] and sinks[1]["is_default"]
-    assert sinks[1]["icon"] in cp.SINK_ICONS["bluetooth"]
-    assert sinks[2]["icon"] in cp.SINK_ICONS["hdmi"]
+    assert sinks[1]["icon"] == cp.SINK_ICONS["bluetooth"]
+    assert sinks[2]["icon"] == cp.SINK_ICONS["hdmi"]
     assert not sinks[2]["is_default"]
 
 

@@ -5,6 +5,9 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
 python3 -m py_compile control_panel.py
+for icon in wifi wifi-off bluetooth ethernet speaker speaker-muted headphones display tray; do
+    [ -f "assets/white/$icon.svg" ] || { echo "missing icon: $icon" >&2; exit 1; }
+done
 python3 tests/test_sink_parsing.py
 python3 tests/test_card_parsing.py
 python3 tests/test_default_sink_fallback.py

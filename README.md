@@ -66,6 +66,13 @@ Click it again to close; `Esc` closes the calendar first, then the panel.
 
 State refreshes every 3 seconds and immediately after each action.
 
+## Icons
+
+All panel, device and tray icons are bundled as SVG files under `assets/`
+instead of being looked up from the system icon theme. They therefore look
+identical in Light, Dark and Follow OU Setting modes and on icon themes with
+different or incomplete icon sets.
+
 ## Startup volume
 
 At startup every sink the sound server exposes — hardware (built-in, USB,

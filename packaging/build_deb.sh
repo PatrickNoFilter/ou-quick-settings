@@ -20,6 +20,7 @@ mkdir -p "$STAGE/DEBIAN" "$STAGE$PKGDIR" \
 
 install -m 0755 "$ROOT/control_panel.py" "$STAGE$PKGDIR/control_panel.py"
 install -m 0755 "$ROOT/launch.sh" "$STAGE$PKGDIR/launch.sh"
+cp -a "$ROOT/assets" "$STAGE$PKGDIR/assets"
 
 cat > "$STAGE/usr/share/applications/ou-quick-settings.desktop" <<DESKTOP
 [Desktop Entry]
