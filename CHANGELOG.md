@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (2026-11-29)
+## 0.1.2 (2026-11-29)
 
 - New "Output devices" section in the panel: every sink detected on the user's
   hardware (built-in, headphones, USB, HDMI/DisplayPort, Bluetooth) is listed

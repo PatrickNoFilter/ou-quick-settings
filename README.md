@@ -1,6 +1,6 @@
 # OU Quick Settings
 
-**Version:** 0.2.0
+**Version:** 0.1.2
 
 Android-style quick settings panel that lives in the XFCE system tray on OU OS.
 
@@ -105,7 +105,7 @@ in a given image, otherwise two tray instances start on login.
 ## Image build
 
 ```sh
-PKGDIR=/opt/ou-control-panel sh packaging/build_deb.sh 0.2.0
+PKGDIR=/opt/ou-control-panel sh packaging/build_deb.sh 0.1.2
 ```
 
 This generates a launcher whose `Exec=` line matches the chosen `PKGDIR`.
